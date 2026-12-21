@@ -1,0 +1,585 @@
+/**
+ * Sample data for development, training and UAT.
+ * All people, numbers and documents are fictitious. Do not run against production.
+ *
+ *   npm run seed                     # aborts if data already exists
+ *   SEED_PASSWORD=...  sets the sample users' password (default below)
+ *   SEED_MUST_CHANGE=false           lets sample users skip the first-login password change
+ */
+import 'dotenv/config';
+import bcrypt from 'bcryptjs';
+import { eq, sql } from 'drizzle-orm';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ALL_PERMISSIONS, PERMISSIONS, type PermissionCode } from '../common/permissions';
+import { createDb } from './client';
+import * as s from './schema';
+
+// ───────────── deterministic random ─────────────
+let seedState = 20261221;
+const rand = () => {
+  seedState = (seedState * 1664525 + 1013904223) % 4294967296;
+  return seedState / 4294967296;
+};
+const pick = <T>(a: readonly T[]) => a[Math.floor(rand() * a.length)];
+const int = (min: number, max: number) => min + Math.floor(rand() * (max - min + 1));
+const digits = (n: number) => Array.from({ length: n }, () => int(0, 9)).join('');
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
+const addMonths = (d: Date, n: number) => {
+  const x = new Date(d);
+  x.setUTCMonth(x.getUTCMonth() + n);
+  return x;
+};
+const TODAY = new Date(`${iso(new Date())}T00:00:00Z`);
+
+// ───────────── roles ─────────────
+const HR_CORE: PermissionCode[] = ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.personal.read'];
+const ROLES: { code: string; name: string; description: string; permissions: PermissionCode[] }[] = [
+  { code: 'SUPER_ADMIN', name: 'Super Administrator', description: 'System administration (IT). Every permission.', permissions: ALL_PERMISSIONS },
+  {
+    code: 'GROUP_HR_ADMIN',
+    name: 'Group HR Administrator',
+    description: 'Group-wide HR oversight and configuration. Does not manage system access.',
+    permissions: [
+      ...HR_CORE, 'org.manage', 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
+      'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve',
+      'user.read', 'audit.read', 'settings.manage', 'report.export',
+    ],
+  },
+  {
+    code: 'HR_MANAGER',
+    name: 'HR Manager',
+    description: 'Approves master-file changes for a company.',
+    permissions: [
+      ...HR_CORE, 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
+      'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve', 'audit.read', 'report.export',
+    ],
+  },
+  {
+    code: 'HR_OFFICER',
+    name: 'HR Officer',
+    description: 'Maintains employee records and files change requests (maker).',
+    permissions: [...HR_CORE, 'employee.create', 'employee.update', 'employee.govid.read', 'document.read', 'document.upload', 'changerequest.create', 'report.export'],
+  },
+  { code: 'RECRUITMENT_OFFICER', name: 'Recruitment Officer', description: 'Recruitment and onboarding (Phase 3 modules).', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
+  { code: 'PAYROLL_OFFICER', name: 'Payroll Officer', description: 'Payroll processing (Phase 5 modules).', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.govid.read', 'report.export'] },
+  { code: 'TIMEKEEPING_OFFICER', name: 'Timekeeping Officer', description: 'Attendance (Phase 4 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read'] },
+  { code: 'TRAINING_OFFICER', name: 'Training and Development Officer', description: 'Training records (Phase 6 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read', 'document.read', 'document.upload'] },
+  {
+    code: 'EMPLOYEE_RELATIONS_OFFICER',
+    name: 'Employee Relations Officer',
+    description: 'Disciplinary and grievance records.',
+    permissions: ['dashboard.view', 'org.read', 'employee.read', 'employee.personal.read', 'document.read', 'document.upload', 'document.sensitive.read'],
+  },
+  { code: 'DEPARTMENT_HEAD', name: 'Department Head', description: 'Views their department.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
+  { code: 'DEPARTMENT_SUPERVISOR', name: 'Department Supervisor', description: 'Views their team.', permissions: ['org.read', 'employee.read'] },
+  { code: 'FINANCE_PERSONNEL', name: 'Finance Personnel', description: 'Finance-side access to employee lists and exports.', permissions: ['dashboard.view', 'org.read', 'employee.read', 'report.export'] },
+  { code: 'EMPLOYEE', name: 'Employee', description: 'Self-service access to own records.', permissions: ['self.view'] },
+  { code: 'MANAGEMENT_VIEWER', name: 'Management Viewer', description: 'Read-only workforce information.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
+];
+
+const LOOKUPS: { category: (typeof s.lookupCategory.enumValues)[number]; code: string; label: string; meta?: Record<string, unknown> }[] = [
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'REGULAR', label: 'Regular' },
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'PROBATIONARY', label: 'Probationary', meta: { probationMonths: 6 } },
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'CONTRACTUAL', label: 'Contractual', meta: { requiresContractEnd: true } },
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'PROJECT_BASED', label: 'Project-based', meta: { requiresContractEnd: true } },
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'SEASONAL', label: 'Seasonal', meta: { requiresContractEnd: true } },
+  { category: 'EMPLOYMENT_CLASSIFICATION', code: 'CONSULTANT', label: 'Consultant', meta: { requiresContractEnd: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'ACTIVE', label: 'Active', meta: { countsAsActive: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'ON_LEAVE', label: 'On leave', meta: { countsAsActive: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'SUSPENDED', label: 'Suspended', meta: { countsAsActive: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'RESIGNED', label: 'Resigned', meta: { separated: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'TERMINATED', label: 'Terminated', meta: { separated: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'END_OF_CONTRACT', label: 'End of contract', meta: { separated: true } },
+  { category: 'EMPLOYMENT_STATUS', code: 'RETIRED', label: 'Retired', meta: { separated: true } },
+  { category: 'CIVIL_STATUS', code: 'SINGLE', label: 'Single' },
+  { category: 'CIVIL_STATUS', code: 'MARRIED', label: 'Married' },
+  { category: 'CIVIL_STATUS', code: 'WIDOWED', label: 'Widowed' },
+  { category: 'CIVIL_STATUS', code: 'SEPARATED', label: 'Legally separated' },
+  { category: 'GENDER', code: 'MALE', label: 'Male' },
+  { category: 'GENDER', code: 'FEMALE', label: 'Female' },
+  { category: 'MOVEMENT_TYPE', code: 'HIRE', label: 'New hire' },
+  { category: 'MOVEMENT_TYPE', code: 'REGULARIZATION', label: 'Regularization' },
+  { category: 'MOVEMENT_TYPE', code: 'PROMOTION', label: 'Promotion' },
+  { category: 'MOVEMENT_TYPE', code: 'DEMOTION', label: 'Demotion' },
+  { category: 'MOVEMENT_TYPE', code: 'TRANSFER', label: 'Transfer (department or branch)' },
+  { category: 'MOVEMENT_TYPE', code: 'INTERCOMPANY_TRANSFER', label: 'Transfer to another company' },
+  { category: 'MOVEMENT_TYPE', code: 'REASSIGNMENT', label: 'Position reassignment' },
+  { category: 'MOVEMENT_TYPE', code: 'SUPERVISOR_CHANGE', label: 'Change of supervisor' },
+  { category: 'MOVEMENT_TYPE', code: 'STATUS_CHANGE', label: 'Employment status change' },
+  { category: 'MOVEMENT_TYPE', code: 'CONTRACT_RENEWAL', label: 'Contract renewal' },
+  { category: 'MOVEMENT_TYPE', code: 'SEPARATION', label: 'Separation' },
+  { category: 'SEPARATION_TYPE', code: 'RESIGNATION', label: 'Voluntary resignation' },
+  { category: 'SEPARATION_TYPE', code: 'TERMINATION', label: 'Involuntary separation' },
+  { category: 'SEPARATION_TYPE', code: 'RETIREMENT', label: 'Retirement' },
+  { category: 'SEPARATION_TYPE', code: 'END_OF_CONTRACT', label: 'End of contract' },
+  { category: 'SEPARATION_TYPE', code: 'ABANDONMENT', label: 'Job abandonment' },
+];
+
+const DOC_TYPES = [
+  { code: 'CONTRACT', name: 'Employment contract', category: 'Employment', requiredFor201: true },
+  { code: 'PIS', name: 'Personal information sheet', category: 'Personal', requiredFor201: true },
+  { code: 'GOV_ID', name: 'Government-issued ID', category: 'Personal', requiredFor201: true, hasExpiry: true },
+  { code: 'BIRTH_CERT', name: 'PSA birth certificate', category: 'Personal', requiredFor201: true },
+  { code: 'NBI', name: 'NBI clearance', category: 'Pre-employment', requiredFor201: true, hasExpiry: true },
+  { code: 'MEDICAL', name: 'Pre-employment medical certificate', category: 'Pre-employment', requiredFor201: true, isSensitive: true },
+  { code: 'DIPLOMA', name: 'Diploma or transcript of records', category: 'Education', requiredFor201: true },
+  { code: 'HANDBOOK_ACK', name: 'Employee handbook acknowledgment', category: 'Employment', requiredFor201: true },
+  { code: 'GOV_NUMBERS', name: 'SSS, PhilHealth, Pag-IBIG and TIN proof', category: 'Statutory', requiredFor201: false },
+  { code: 'TRAINING_CERT', name: 'Training certificate', category: 'Training' },
+  { code: 'EVALUATION', name: 'Performance evaluation', category: 'Performance' },
+  { code: 'DISCIPLINARY', name: 'Disciplinary record', category: 'Employee relations', isSensitive: true },
+  { code: 'OTHER', name: 'Other employment document', category: 'Other' },
+];
+
+// ───────────── organization ─────────────
+type Dept = { code: string; name: string; division?: string; staff: [string, number][] };
+type Co = {
+  code: string;
+  name: string;
+  type: 'PARENT' | 'SUBSIDIARY';
+  industry: string;
+  target: number;
+  divisions: [string, string][];
+  departments: Dept[];
+  locations: [string, string, (typeof s.locationType.enumValues)[number]][];
+};
+
+const COMPANIES: Co[] = [
+  {
+    code: 'ADM',
+    name: 'ADAMCO',
+    type: 'PARENT',
+    industry: 'Agricultural machinery distribution, agrochemical retail, trailer bed manufacturing and custom fabrication',
+    target: 132,
+    divisions: [['COM', 'Commercial'], ['FIN', 'Finance and Administration'], ['OPS', 'Operations']],
+    departments: [
+      { code: 'HR', name: 'HR Department', division: 'FIN', staff: [['HR Officer', 3], ['HR Assistant', 1]] },
+      { code: 'TREASURY', name: 'Treasury', division: 'FIN', staff: [['Treasury Analyst', 3], ['Cashier', 2]] },
+      { code: 'ACCOUNTING', name: 'Accounting', division: 'FIN', staff: [['Accountant', 3], ['Accounting Clerk', 4]] },
+      { code: 'AUDIT', name: 'Accounting and Audit', division: 'FIN', staff: [['Internal Auditor', 3]] },
+      { code: 'MIS', name: 'Information Technology', division: 'FIN', staff: [['Software Developer', 6], ['IT Support Specialist', 2]] },
+      { code: 'GSD', name: 'General Services', division: 'FIN', staff: [['GSD Staff', 3], ['Driver', 3]] },
+      { code: 'SALES', name: 'Sales', division: 'COM', staff: [['Sales Representative', 12], ['Sales Coordinator', 3]] },
+      { code: 'GOVSALES', name: 'Gov Sales', division: 'COM', staff: [['Government Sales Specialist', 4]] },
+      { code: 'SAPS', name: 'SAPS', division: 'COM', staff: [['Sales Analyst', 4]] },
+      { code: 'MARKETING', name: 'Marketing', division: 'COM', staff: [['Marketing Officer', 4]] },
+      { code: 'SICOA', name: 'SICOA', division: 'COM', staff: [['SICOA Specialist', 3]] },
+      { code: 'SERVICE', name: 'Service and Parts', division: 'OPS', staff: [['Service Technician', 10], ['Parts Clerk', 3]] },
+      { code: 'WAREHOUSE', name: 'Warehouse and Logistics', division: 'OPS', staff: [['Warehouse Staff', 9], ['Inventory Controller', 3]] },
+      { code: 'TRAILER', name: 'Trailer Bed Manufacturing', division: 'OPS', staff: [['Welder', 9], ['Production Worker', 9]] },
+      { code: 'FABRICATION', name: 'Custom Fabrication', division: 'OPS', staff: [['Fabricator', 6]] },
+    ],
+    locations: [
+      ['HO', 'Head Office', 'HEAD_OFFICE'],
+      ['WH-MAIN', 'Main Warehouse', 'WAREHOUSE'],
+      ['PLANT-TB', 'Trailer Bed Plant', 'MANUFACTURING'],
+      ['FAB-SHOP', 'Fabrication Shop', 'MANUFACTURING'],
+      ['SVC-01', 'Service Center', 'SERVICE_CENTER'],
+      ['BR-01', 'Branch 01', 'BRANCH'],
+      ['BR-02', 'Branch 02', 'BRANCH'],
+      ['BR-03', 'Branch 03', 'BRANCH'],
+      ['BR-04', 'Branch 04', 'BRANCH'],
+    ],
+  },
+  {
+    code: 'FIN',
+    name: 'Ada Finco',
+    type: 'SUBSIDIARY',
+    industry: 'Financing: loan processing, credit and collection',
+    target: 48,
+    divisions: [],
+    departments: [
+      { code: 'CREDIT', name: 'Loans and Credit', staff: [['Credit Investigator', 6], ['Loan Processor', 6]] },
+      { code: 'COLLECTION', name: 'Collection', staff: [['Collector', 12], ['Collection Analyst', 3]] },
+      { code: 'FINANCE', name: 'Finance and Accounting', staff: [['Accountant', 3], ['Cashier', 3]] },
+      { code: 'ADMIN', name: 'Administration', staff: [['Admin Officer', 3], ['Document Controller', 2]] },
+    ],
+    locations: [
+      ['HO', 'Head Office', 'HEAD_OFFICE'],
+      ['BR-01', 'Branch 01', 'BRANCH'],
+      ['BR-02', 'Branch 02', 'BRANCH'],
+    ],
+  },
+  {
+    code: 'ALSI',
+    name: 'ALSI',
+    type: 'SUBSIDIARY',
+    industry: 'Livestock products and solutions, distribution and farm operations',
+    target: 36,
+    divisions: [],
+    departments: [
+      { code: 'SALES', name: 'Sales and Distribution', staff: [['Sales Representative', 8], ['Delivery Staff', 4]] },
+      { code: 'FARM', name: 'Farm Operations', staff: [['Farm Technician', 9], ['Farm Hand', 6]] },
+      { code: 'ADMIN', name: 'Administration', staff: [['Admin Officer', 3]] },
+    ],
+    locations: [
+      ['HO', 'Office', 'HEAD_OFFICE'],
+      ['FARM-01', 'Farm 01', 'FARM'],
+      ['DEPOT', 'Distribution Depot', 'WAREHOUSE'],
+    ],
+  },
+  {
+    code: 'ATECH',
+    name: 'ADATECH',
+    type: 'SUBSIDIARY',
+    industry: 'Agricultural biotechnology: agrochemical development, manufacturing, testing and distribution',
+    target: 24,
+    divisions: [],
+    departments: [
+      { code: 'RND', name: 'Research and Development', staff: [['Research Associate', 4]] },
+      { code: 'MFG', name: 'Manufacturing', staff: [['Production Operator', 6]] },
+      { code: 'QA', name: 'Quality Assurance', staff: [['QA Analyst', 3]] },
+      { code: 'DIST', name: 'Distribution', staff: [['Distribution Staff', 3]] },
+      { code: 'ADMIN', name: 'Administration', staff: [['Admin Officer', 2]] },
+    ],
+    locations: [
+      ['HO', 'Office', 'HEAD_OFFICE'],
+      ['LAB', 'Laboratory', 'LABORATORY'],
+      ['PLANT', 'Formulation Plant', 'MANUFACTURING'],
+    ],
+  },
+];
+
+const DEPT_LOCATION: Record<string, string> = {
+  WAREHOUSE: 'WH-MAIN', TRAILER: 'PLANT-TB', FABRICATION: 'FAB-SHOP', SERVICE: 'SVC-01', FARM: 'FARM-01', RND: 'LAB', QA: 'LAB', MFG: 'PLANT', DIST: 'DEPOT',
+};
+
+const FIRST_M = ['Juan', 'Jose', 'Mark', 'John Paul', 'Christian', 'Rodel', 'Arnel', 'Jerome', 'Rommel', 'Ramon', 'Paolo', 'Kevin', 'Joshua', 'Ronald', 'Edgar', 'Noel', 'Dennis', 'Carlo', 'Miguel', 'Rafael', 'Jayson', 'Ariel', 'Ferdinand', 'Renato', 'Gilbert'];
+const FIRST_F = ['Maria', 'Ana', 'Kristine', 'Jennifer', 'Michelle', 'Rowena', 'Grace', 'Liza', 'Joy', 'Camille', 'Patricia', 'Rhea', 'Shiela', 'Angelica', 'Mae', 'Lovely', 'Aileen', 'Marites', 'Cristina', 'Rosalie', 'Janine', 'Princess', 'Divina', 'Erlinda', 'Charmaine'];
+const LAST = ['Santos', 'Reyes', 'Cruz', 'Bautista', 'Ocampo', 'Garcia', 'Mendoza', 'Torres', 'Tomas', 'Andrada', 'Castillo', 'Flores', 'Villanueva', 'Ramos', 'Castro', 'Rivera', 'Aquino', 'Navarro', 'Salazar', 'Mercado', 'Aguilar', 'Domingo', 'Gonzales', 'Dela Cruz', 'De Leon', 'Pascual', 'Manalo', 'Soriano', 'Lopez', 'Valdez', 'Panganiban', 'Dizon', 'Medina', 'Fernandez', 'Lim', 'Tan', 'Del Rosario', 'Magbanua', 'Esguerra', 'Saldana'];
+const MIDDLE = ['Santos', 'Reyes', 'Lopez', 'Garcia', 'Cruz', 'Ramos', 'Torres', 'Diaz', 'Perez', 'Morales'];
+const TOWNS = ['Calapan City, Oriental Mindoro', 'Batangas City, Batangas', 'Lipa City, Batangas', 'Lucena City, Quezon', 'San Pablo City, Laguna', 'Calamba City, Laguna', 'Quezon City, Metro Manila', 'Pasig City, Metro Manila', 'Tarlac City, Tarlac', 'Cabanatuan City, Nueva Ecija'];
+
+function tinyPdf(title: string) {
+  const body = `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length ${44 + title.length}>>stream\nBT /F1 18 Tf 72 720 Td (SAMPLE - ${title}) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
+async function main() {
+  const url = process.env.DATABASE_URL;
+  const keyB64 = process.env.DATA_ENCRYPTION_KEY;
+  if (!url || !keyB64) throw new Error('DATABASE_URL and DATA_ENCRYPTION_KEY must be set');
+  if (process.env.NODE_ENV === 'production' && process.env.SEED_ALLOW_PRODUCTION !== 'true') throw new Error('Refusing to seed sample data in production');
+  const key = Buffer.from(keyB64, 'base64');
+  const encrypt = (plain: string) => {
+    const iv = randomBytes(12);
+    const c = createCipheriv('aes-256-gcm', key, iv);
+    const ct = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+    return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), ct.toString('base64')].join('.');
+  };
+
+  const { db, pool } = createDb(url);
+  const existing = await db.select({ id: s.companies.id }).from(s.companies).limit(1);
+  if (existing.length) {
+    console.log('Data already exists; seed skipped. Use a fresh database to reseed.');
+    await pool.end();
+    return;
+  }
+
+  const password = process.env.SEED_PASSWORD ?? 'ChangeMe#2026hris';
+  const mustChange = process.env.SEED_MUST_CHANGE !== 'false';
+  const storageDir = path.resolve(process.env.STORAGE_DIR ?? './storage');
+
+  await db.transaction(async (tx) => {
+    // Permissions, roles, lookups, document types, salary grades
+    await tx.insert(s.permissions).values(Object.entries(PERMISSIONS).map(([code, [module, description]]) => ({ code, module, description })));
+    const roleIds: Record<string, string> = {};
+    for (const r of ROLES) {
+      const [row] = await tx.insert(s.roles).values({ code: r.code, name: r.name, description: r.description, isSystem: true }).returning();
+      roleIds[r.code] = row.id;
+      await tx.insert(s.rolePermissions).values(r.permissions.map((p) => ({ roleId: row.id, permissionCode: p })));
+    }
+    await tx.insert(s.lookupValues).values(LOOKUPS.map((l, i) => ({ ...l, sortOrder: i, meta: l.meta ?? null })));
+    const docTypes = await tx
+      .insert(s.documentTypes)
+      .values(DOC_TYPES.map((d, i) => ({ requiredFor201: false, hasExpiry: false, isSensitive: false, ...d, sortOrder: i })))
+      .returning();
+    const grades = await tx
+      .insert(s.salaryGrades)
+      .values(Array.from({ length: 10 }, (_, i) => ({ code: `SG${i + 1}`, name: `Salary Grade ${i + 1}`, level: i + 1, minMonthly: String(15000 + i * 9000), maxMonthly: String(21000 + i * 12000) })))
+      .returning();
+    const sg = (level: number) => grades[Math.min(9, Math.max(0, level - 1))].id;
+
+    // Companies and structure
+    const parent = { id: '' };
+    const emps: { id: string; companyCode: string; deptCode: string; companyId: string; departmentId: string; level: 'M' | 'S' | 'R'; first: string; last: string }[] = [];
+    let seqNo = 0;
+
+    for (const co of COMPANIES) {
+      const [c] = await tx
+        .insert(s.companies)
+        .values({ code: co.code, name: co.name, type: co.type, parentId: co.type === 'SUBSIDIARY' ? parent.id : null, industry: co.industry })
+        .returning();
+      if (co.type === 'PARENT') parent.id = c.id;
+      const divs: Record<string, string> = {};
+      for (const [code, name] of co.divisions) {
+        const [d] = await tx.insert(s.divisions).values({ companyId: c.id, code, name }).returning();
+        divs[code] = d.id;
+      }
+      const locs: Record<string, string> = {};
+      for (const [code, name, type] of co.locations) {
+        const [l] = await tx.insert(s.locations).values({ companyId: c.id, code, name, type }).returning();
+        locs[code] = l.id;
+      }
+
+      // Fill departments in proportion to the company's target headcount.
+      const totalApproved = co.departments.reduce((n, d) => n + 2 + d.staff.reduce((m, [, k]) => m + k, 0), 0);
+      const fillRatio = Math.min(1, co.target / totalApproved);
+
+      for (const d of co.departments) {
+        const [dept] = await tx.insert(s.departments).values({ companyId: c.id, divisionId: d.division ? divs[d.division] : null, code: d.code, name: d.name }).returning();
+        const [mgrPos] = await tx
+          .insert(s.positions)
+          .values({ companyId: c.id, departmentId: dept.id, code: `${d.code}-MGR`, title: `${d.name} Manager`, jobClassification: 'Managerial', salaryGradeId: sg(8), approvedHeadcount: 1 })
+          .returning();
+        const [supPos] = await tx
+          .insert(s.positions)
+          .values({ companyId: c.id, departmentId: dept.id, code: `${d.code}-SUP`, title: `${d.name} Supervisor`, jobClassification: 'Supervisory', salaryGradeId: sg(6), approvedHeadcount: 1, reportsToId: mgrPos.id })
+          .returning();
+        const staffPos: { id: string; approved: number }[] = [];
+        for (const [i, [title, approved]] of d.staff.entries()) {
+          const [p] = await tx
+            .insert(s.positions)
+            .values({ companyId: c.id, departmentId: dept.id, code: `${d.code}-${String(i + 1).padStart(2, '0')}`, title, jobClassification: 'Rank and File', salaryGradeId: sg(int(2, 4)), approvedHeadcount: approved, reportsToId: supPos.id })
+            .returning();
+          staffPos.push({ id: p.id, approved });
+        }
+
+        const locCode = DEPT_LOCATION[d.code] && locs[DEPT_LOCATION[d.code]] ? DEPT_LOCATION[d.code] : d.code === 'SALES' && locs['BR-01'] ? null : 'HO';
+        const branchCodes = co.locations.filter(([, , t]) => t === 'BRANCH').map(([code]) => code);
+
+        const makeEmployee = async (positionId: string, level: 'M' | 'S' | 'R', supervisorId: string | null) => {
+          seqNo++;
+          const female = rand() < 0.45;
+          const first = pick(female ? FIRST_F : FIRST_M);
+          const last = pick(LAST);
+          // Hire date: managers long-tenured; others spread over 12 years, with a cluster of recent hires.
+          const recent = level === 'R' && rand() < 0.14;
+          const hired = recent ? addDays(TODAY, -int(3, 175)) : addDays(TODAY, -int(level === 'M' ? 2500 : 200, 4300));
+          let classification = 'REGULAR';
+          let regularizationDate: string | null = iso(addMonths(hired, 6));
+          let contractEndDate: string | null = null;
+          if (recent) {
+            classification = 'PROBATIONARY';
+            regularizationDate = null;
+          } else if (level === 'R' && rand() < 0.1) {
+            classification = co.code === 'ALSI' && d.code === 'FARM' ? 'SEASONAL' : d.code === 'TRAILER' || d.code === 'FABRICATION' ? 'PROJECT_BASED' : 'CONTRACTUAL';
+            regularizationDate = null;
+            contractEndDate = iso(addDays(TODAY, int(-5, 150)));
+            if (contractEndDate < iso(hired)) contractEndDate = iso(addDays(hired, 180));
+          }
+          const roll = rand();
+          let status = roll < 0.03 ? 'ON_LEAVE' : 'ACTIVE';
+          let separationDate: string | null = null;
+          if (level === 'R' && !recent && roll > 0.96) {
+            status = pick(['RESIGNED', 'END_OF_CONTRACT', 'RESIGNED']);
+            separationDate = iso(addDays(TODAY, -int(1, 60)));
+          }
+          const year = hired.getUTCFullYear();
+          const [{ v }] = await tx
+            .insert(s.employeeNumberSequences)
+            .values({ companyId: c.id, year, lastValue: 1 })
+            .onConflictDoUpdate({ target: [s.employeeNumberSequences.companyId, s.employeeNumberSequences.year], set: { lastValue: sqlInc } })
+            .returning({ v: s.employeeNumberSequences.lastValue });
+          const locationId = locCode ? locs[locCode] : branchCodes.length ? locs[pick(branchCodes)] : locs.HO;
+          const [e] = await tx
+            .insert(s.employees)
+            .values({
+              employeeNo: `${co.code}-${year}-${String(v).padStart(5, '0')}`,
+              companyId: c.id,
+              departmentId: dept.id,
+              locationId,
+              positionId,
+              supervisorId,
+              salaryGradeId: level === 'M' ? sg(8) : level === 'S' ? sg(6) : sg(int(2, 4)),
+              classification,
+              status,
+              dateHired: iso(hired),
+              regularizationDate,
+              contractEndDate,
+              separationDate,
+            })
+            .returning();
+          const birth = addDays(hired, -int(22 * 365, 45 * 365));
+          await tx.insert(s.employeePersonal).values({
+            employeeId: e.id,
+            firstName: first,
+            middleName: pick(MIDDLE),
+            lastName: last,
+            birthDate: iso(birth),
+            gender: female ? 'FEMALE' : 'MALE',
+            civilStatus: pick(['SINGLE', 'MARRIED', 'MARRIED', 'SINGLE', 'WIDOWED']),
+            email: `${first.toLowerCase().replace(/\s/g, '')}.${last.toLowerCase().replace(/\s/g, '')}${seqNo}@sample.adamco.test`,
+            mobile: `09${int(15, 99)}${digits(7)}`,
+            address: `${int(1, 999)} Sample St., ${pick(TOWNS)}`,
+            emergencyName: `${pick(female ? FIRST_M : FIRST_F)} ${last}`,
+            emergencyRelation: pick(['Spouse', 'Parent', 'Sibling']),
+            emergencyPhone: `09${int(15, 99)}${digits(7)}`,
+          });
+          if (rand() < 0.9) {
+            const sss = `${digits(2)}-${digits(7)}-${digits(1)}`;
+            const ph = `${digits(2)}-${digits(9)}-${digits(1)}`;
+            const hdmf = `${digits(4)}-${digits(4)}-${digits(4)}`;
+            const tin = `${digits(3)}-${digits(3)}-${digits(3)}-000`;
+            const l4 = (x: string) => x.replace(/\D/g, '').slice(-4);
+            await tx.insert(s.employeeGovIds).values({
+              employeeId: e.id,
+              sssEnc: encrypt(sss), sssLast4: l4(sss),
+              philhealthEnc: encrypt(ph), philhealthLast4: l4(ph),
+              pagibigEnc: encrypt(hdmf), pagibigLast4: l4(hdmf),
+              tinEnc: encrypt(tin), tinLast4: l4(tin),
+            });
+          }
+          await tx.insert(s.employmentRecords).values({
+            employeeId: e.id, effectiveDate: iso(hired), movementType: 'HIRE', companyId: c.id, departmentId: dept.id, positionId, locationId,
+            classification: recent ? 'PROBATIONARY' : classification === 'REGULAR' ? 'PROBATIONARY' : classification, status: 'ACTIVE', remarks: 'New hire',
+          });
+          if (regularizationDate) {
+            await tx.insert(s.employmentRecords).values({
+              employeeId: e.id, effectiveDate: regularizationDate, movementType: 'REGULARIZATION', companyId: c.id, departmentId: dept.id, positionId, locationId,
+              classification: 'REGULAR', status: 'ACTIVE', remarks: 'Passed probationary evaluation',
+            });
+          }
+          if (separationDate) {
+            await tx.insert(s.employmentRecords).values({
+              employeeId: e.id, effectiveDate: separationDate, movementType: 'SEPARATION', companyId: c.id, departmentId: dept.id, positionId, locationId,
+              classification, status, remarks: status === 'RESIGNED' ? 'Voluntary resignation' : 'Contract ended',
+            });
+          }
+          emps.push({ id: e.id, companyCode: co.code, deptCode: d.code, companyId: c.id, departmentId: dept.id, level, first, last });
+          return e.id;
+        };
+
+        const mgr = await makeEmployee(mgrPos.id, 'M', null);
+        await tx.update(s.departments).set({ headEmployeeId: mgr }).where(eq(s.departments.id, dept.id));
+        const sup = await makeEmployee(supPos.id, 'S', mgr);
+        for (const p of staffPos) {
+          // Leave some positions short to show vacancies in the manpower complement.
+          const fill = Math.max(p.approved > 1 ? 1 : 0, Math.round(p.approved * fillRatio) - (rand() < 0.25 ? 1 : 0));
+          for (let k = 0; k < fill; k++) await makeEmployee(p.id, 'R', sup);
+        }
+      }
+    }
+
+    // A group head of HR and an IT administrator, both in ADAMCO.
+    const adm = COMPANIES[0];
+    const hrMgr = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'HR' && e.level === 'M')!;
+    const hrSup = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'HR' && e.level === 'S')!;
+    const hrOfficer = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'HR' && e.level === 'R')!;
+    const misMgr = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'MIS' && e.level === 'M')!;
+    const treasuryMgr = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'TREASURY' && e.level === 'M')!;
+    const salesSup = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'SALES' && e.level === 'S')!;
+    const finAdminMgr = emps.find((e) => e.companyCode === 'FIN' && e.deptCode === 'ADMIN' && e.level === 'M')!;
+    const rankFile = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'WAREHOUSE' && e.level === 'R')!;
+    void adm;
+
+    // ADAMCO HR serves as group HR; documents filed for most employees.
+    const hash = await bcrypt.hash(password, 12);
+    const mkUser = async (email: string, displayName: string, employeeId: string | null, grants: { role: string; scope: (typeof s.accessScope.enumValues)[number]; companyId?: string; departmentId?: string }[]) => {
+      const [u] = await tx.insert(s.users).values({ email, displayName, passwordHash: hash, employeeId, mustChangePassword: mustChange }).returning();
+      await tx.insert(s.userRoles).values(grants.map((g) => ({ userId: u.id, roleId: roleIds[g.role], scope: g.scope, companyId: g.companyId ?? null, departmentId: g.departmentId ?? null })));
+      return u;
+    };
+    const admId = emps.find((e) => e.companyCode === 'ADM')!.companyId;
+    const finId = emps.find((e) => e.companyCode === 'FIN')!.companyId;
+
+    const itAdmin = await mkUser('admin@sample.adamco.test', 'System Administrator', null, [{ role: 'SUPER_ADMIN', scope: 'GROUP' }]);
+    await mkUser('group.hr@sample.adamco.test', `${hrMgr.first} ${hrMgr.last}`, hrMgr.id, [
+      { role: 'GROUP_HR_ADMIN', scope: 'GROUP' },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    const hrManager = await mkUser('hr.manager@sample.adamco.test', `${hrSup.first} ${hrSup.last}`, hrSup.id, [
+      { role: 'HR_MANAGER', scope: 'COMPANY', companyId: admId },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    const officer = await mkUser('hr.officer@sample.adamco.test', `${hrOfficer.first} ${hrOfficer.last}`, hrOfficer.id, [
+      { role: 'HR_OFFICER', scope: 'COMPANY', companyId: admId },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    await mkUser('finco.hr@sample.adamco.test', `${finAdminMgr.first} ${finAdminMgr.last}`, finAdminMgr.id, [
+      { role: 'HR_MANAGER', scope: 'COMPANY', companyId: finId },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    await mkUser('treasury.head@sample.adamco.test', `${treasuryMgr.first} ${treasuryMgr.last}`, treasuryMgr.id, [
+      { role: 'DEPARTMENT_HEAD', scope: 'DEPARTMENT', departmentId: treasuryMgr.departmentId, companyId: admId },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    await mkUser('sales.supervisor@sample.adamco.test', `${salesSup.first} ${salesSup.last}`, salesSup.id, [
+      { role: 'DEPARTMENT_SUPERVISOR', scope: 'TEAM' },
+      { role: 'EMPLOYEE', scope: 'SELF' },
+    ]);
+    await mkUser('employee@sample.adamco.test', `${rankFile.first} ${rankFile.last}`, rankFile.id, [{ role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('management@sample.adamco.test', 'Management Viewer', null, [{ role: 'MANAGEMENT_VIEWER', scope: 'GROUP' }]);
+    void misMgr;
+
+    // 201 files: most employees complete, some missing items, a few IDs expiring soon.
+    const required = docTypes.filter((d) => d.requiredFor201);
+    const pdfCache = new Map<string, { buf: Buffer; sha: string }>();
+    await mkdir(path.join(storageDir, 'sample'), { recursive: true });
+    for (const dt of required) {
+      const buf = tinyPdf(dt.name);
+      pdfCache.set(dt.id, { buf, sha: createHash('sha256').update(buf).digest('hex') });
+    }
+    let docN = 0;
+    for (const e of emps) {
+      const completeness = rand();
+      for (const dt of required) {
+        if (completeness < 0.25 && rand() < 0.35) continue; // incomplete 201 file
+        const f = pdfCache.get(dt.id)!;
+        docN++;
+        const key = `sample/${String(docN).padStart(5, '0')}.pdf`;
+        await writeFile(path.join(storageDir, key), f.buf);
+        const expiresAt = dt.hasExpiry ? iso(addDays(TODAY, rand() < 0.06 ? int(1, 28) : int(60, 900))) : null;
+        await tx.insert(s.employeeDocuments).values({
+          employeeId: e.id,
+          documentTypeId: dt.id,
+          fileName: `${dt.code.toLowerCase()}-${e.last.toLowerCase().replace(/\s/g, '')}.pdf`,
+          storageKey: key,
+          mimeType: 'application/pdf',
+          sizeBytes: f.buf.length,
+          sha256: f.sha,
+          expiresAt,
+          uploadedById: officer.id,
+        });
+      }
+    }
+
+    // Pending maker-checker requests for the approvals queue.
+    const salesStaff = emps.filter((e) => e.companyCode === 'ADM' && e.deptCode === 'SALES' && e.level === 'R').slice(0, 3);
+    const [svcDept] = await tx.select().from(s.departments).where(eq(s.departments.id, emps.find((e) => e.deptCode === 'SERVICE')!.departmentId));
+    for (const [i, e] of salesStaff.entries()) {
+      const [cur] = await tx.select().from(s.employees).where(eq(s.employees.id, e.id));
+      const transfer = i === 0;
+      await tx.insert(s.changeRequests).values({
+        referenceNo: `CR-SAMPLE-${i + 1}`,
+        employeeId: e.id,
+        companyId: cur.companyId,
+        departmentId: cur.departmentId,
+        changeType: 'EMPLOYMENT',
+        movementType: transfer ? 'TRANSFER' : 'STATUS_CHANGE',
+        effectiveDate: iso(addDays(TODAY, 15)),
+        before: transfer ? { departmentId: cur.departmentId, positionId: cur.positionId } : { status: cur.status },
+        after: transfer ? { departmentId: svcDept.id, positionId: null } : { status: 'ON_LEAVE' },
+        reason: transfer ? 'Transfer to Service and Parts per department head request' : 'Approved extended leave',
+        requestedById: officer.id,
+      });
+    }
+
+    await tx.insert(s.auditLogs).values({ userId: itAdmin.id, userEmail: 'seed', action: 'system.seed', entity: 'system', remarks: `Sample data: ${emps.length} employees, ${docN} documents` });
+    console.log(`Seeded ${emps.length} sample employees, ${docN} documents, ${ROLES.length} roles.`);
+    void hrManager;
+  });
+
+  await pool.end();
+  console.log(`Sample users share the password from SEED_PASSWORD (default "ChangeMe#2026hris")${mustChange ? ' and must change it at first sign-in' : ''}.`);
+}
+
+const sqlInc = sql`${s.employeeNumberSequences.lastValue} + 1`;
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
