@@ -15,6 +15,7 @@ import path from 'node:path';
 import { ALL_PERMISSIONS, PERMISSIONS, type PermissionCode } from '../common/permissions';
 import { createDb } from './client';
 import * as s from './tables';
+import { seedTimeAndLeave } from './seed-time';
 
 // ───────────── deterministic random ─────────────
 let seedState = 20261221;
@@ -35,6 +36,7 @@ const addMonths = (d: Date, n: number) => {
 const TODAY = new Date(`${iso(new Date())}T00:00:00Z`);
 
 // ───────────── roles ─────────────
+const P4_HR: PermissionCode[] = ['attendance.read', 'attendance.manage', 'leave.read', 'leave.manage'];
 const P3_HR: PermissionCode[] = ['recruitment.read', 'recruitment.manage', 'requisition.create', 'onboarding.manage', 'onboarding.task', 'asset.read', 'asset.manage'];
 const HR_CORE: PermissionCode[] = ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.personal.read'];
 const ROLES: { code: string; name: string; description: string; permissions: PermissionCode[] }[] = [
@@ -47,7 +49,7 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
       ...HR_CORE, 'org.manage', 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
       'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve',
       'user.read', 'audit.read', 'settings.manage', 'report.export', 'workflow.manage',
-      ...P3_HR,
+      ...P3_HR, ...P4_HR,
     ],
   },
   {
@@ -57,18 +59,18 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
     permissions: [
       ...HR_CORE, 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
       'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve', 'audit.read', 'report.export',
-      ...P3_HR,
+      ...P3_HR, ...P4_HR,
     ],
   },
   {
     code: 'HR_OFFICER',
     name: 'HR Officer',
     description: 'Maintains employee records and files change requests (maker).',
-    permissions: [...HR_CORE, 'employee.create', 'employee.update', 'employee.govid.read', 'document.read', 'document.upload', 'changerequest.create', 'report.export', 'recruitment.read', 'recruitment.manage', 'onboarding.manage', 'onboarding.task', 'asset.read'],
+    permissions: [...HR_CORE, 'employee.create', 'employee.update', 'employee.govid.read', 'document.read', 'document.upload', 'changerequest.create', 'report.export', 'recruitment.read', 'recruitment.manage', 'onboarding.manage', 'onboarding.task', 'asset.read', 'attendance.read', 'leave.read', 'leave.manage'],
   },
   { code: 'RECRUITMENT_OFFICER', name: 'Recruitment Officer', description: 'Recruitment, offers, hiring and onboarding.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.create', 'recruitment.read', 'recruitment.manage', 'onboarding.manage', 'onboarding.task'] },
-  { code: 'PAYROLL_OFFICER', name: 'Payroll Officer', description: 'Payroll processing.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.govid.read', 'report.export', 'onboarding.task'] },
-  { code: 'TIMEKEEPING_OFFICER', name: 'Timekeeping Officer', description: 'Attendance (Phase 4 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read'] },
+  { code: 'PAYROLL_OFFICER', name: 'Payroll Officer', description: 'Payroll processing.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.govid.read', 'report.export', 'onboarding.task', 'attendance.read', 'leave.read'] },
+  { code: 'TIMEKEEPING_OFFICER', name: 'Timekeeping Officer', description: 'Schedules, attendance imports, corrections and period validation.', permissions: ['dashboard.view', 'org.read', 'employee.read', 'report.export', 'attendance.read', 'attendance.manage', 'leave.read'] },
   { code: 'TRAINING_OFFICER', name: 'Training and Development Officer', description: 'Training records (Phase 6 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read', 'document.read', 'document.upload'] },
   {
     code: 'EMPLOYEE_RELATIONS_OFFICER',
@@ -76,14 +78,14 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
     description: 'Disciplinary and grievance records.',
     permissions: ['dashboard.view', 'org.read', 'employee.read', 'employee.personal.read', 'document.read', 'document.upload', 'document.sensitive.read'],
   },
-  { code: 'DEPARTMENT_HEAD', name: 'Department Head', description: 'Views their department, requests manpower, approves team transactions.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'requisition.create', 'recruitment.read', 'onboarding.task'] },
-  { code: 'DEPARTMENT_SUPERVISOR', name: 'Department Supervisor', description: 'Views their team and approves team transactions.', permissions: ['org.read', 'employee.read', 'onboarding.task'] },
+  { code: 'DEPARTMENT_HEAD', name: 'Department Head', description: 'Views their department, requests manpower, approves team transactions.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'requisition.create', 'recruitment.read', 'onboarding.task', 'attendance.read', 'leave.read'] },
+  { code: 'DEPARTMENT_SUPERVISOR', name: 'Department Supervisor', description: 'Views their team and approves team transactions.', permissions: ['org.read', 'employee.read', 'onboarding.task', 'attendance.read', 'leave.read'] },
   { code: 'IT_SUPPORT', name: 'IT Support', description: 'Creates accounts and issues equipment during onboarding; clears IT items at separation.', permissions: ['org.read', 'employee.read', 'onboarding.task', 'asset.read', 'asset.manage'] },
   { code: 'ADMIN_SERVICES', name: 'Administration / General Services', description: 'Issues IDs, uniforms and company property; clears property at separation.', permissions: ['org.read', 'employee.read', 'onboarding.task', 'asset.read', 'asset.manage'] },
   { code: 'FINANCE_PERSONNEL', name: 'Finance Personnel', description: 'Finance-side access to employee lists and exports.', permissions: ['dashboard.view', 'org.read', 'employee.read', 'report.export'] },
   { code: 'EMPLOYEE', name: 'Employee', description: 'Self-service access to own records.', permissions: ['self.view'] },
   { code: 'MANAGEMENT_APPROVER', name: 'Authorized Management', description: 'Final approver for manpower requests, job offers, salary adjustments and transfers.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
-  { code: 'MANAGEMENT_VIEWER', name: 'Management Viewer', description: 'Read-only workforce information.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
+  { code: 'MANAGEMENT_VIEWER', name: 'Management Viewer', description: 'Read-only workforce information.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'attendance.read', 'leave.read'] },
 ];
 
 const LOOKUPS: { category: (typeof s.lookupCategory.enumValues)[number]; code: string; label: string; meta?: Record<string, unknown> }[] = [
@@ -674,6 +676,11 @@ async function main() {
         }),
       );
     }
+    // ── Phase 4: schedules, holidays, attendance and leave ──
+    const tkStaff = emps.filter((e) => e.companyCode === 'ADM' && e.deptCode === 'HR' && e.level === 'R')[2] ?? hrOfficer;
+    await mkUser('timekeeping@sample.adamco.test', `${tkStaff.first} ${tkStaff.last}`, tkStaff.id, [{ role: 'TIMEKEEPING_OFFICER', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await seedTimeAndLeave(tx, { rand, int, pick, officerId: officer.id });
+
     await tx.insert(s.auditLogs).values({ userId: itAdmin.id, userEmail: 'seed', action: 'system.seed', entity: 'system', remarks: `Sample data: ${emps.length} employees, ${docN} documents` });
     console.log(`Seeded ${emps.length} sample employees, ${docN} documents, ${ROLES.length} roles.`);
     void hrManager;

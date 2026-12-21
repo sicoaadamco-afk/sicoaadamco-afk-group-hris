@@ -31,6 +31,10 @@ export const PERMISSIONS = {
   'asset.read': ['assets', 'View company property and accountabilities'],
   'asset.manage': ['assets', 'Issue, return and register company property'],
   'workflow.manage': ['approvals', 'Configure approval workflows and reassign any pending approval'],
+  'attendance.read': ['timekeeping', 'View attendance records, schedules and timekeeping reports'],
+  'attendance.manage': ['timekeeping', 'Import logs, assign schedules, recompute and validate attendance'],
+  'leave.read': ['leave', 'View leave applications and balances within scope'],
+  'leave.manage': ['leave', 'Configure leave types, adjust credits and file leave for others'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type PermissionCode = keyof typeof PERMISSIONS;
