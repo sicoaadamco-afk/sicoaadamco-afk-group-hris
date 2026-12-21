@@ -8,7 +8,7 @@ import { RulesService } from '../../common/rules.service';
 import type { AuthUser } from '../../common/types';
 import { daysFromToday, today } from '../../common/util';
 import { ChangeRequestsService } from '../employees/change-requests.service';
-import { fullName } from '../employees/employees.service';
+import { fullName, MISSING_201 } from '../employees/employees.service';
 
 export interface DashboardFilters {
   companyId?: string;
@@ -16,13 +16,6 @@ export interface DashboardFilters {
   locationId?: string;
 }
 
-const MISSING_201 = sql`exists (
-  select 1 from document_types dt
-  where dt.required_for_201 and dt.is_active
-    and not exists (
-      select 1 from employee_documents d
-      where d.employee_id = ${employees.id} and d.document_type_id = dt.id and d.superseded_at is null
-        and (d.expires_at is null or d.expires_at >= current_date)))`;
 
 @Injectable()
 export class DashboardService {

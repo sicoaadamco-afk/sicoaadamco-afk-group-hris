@@ -245,6 +245,13 @@ describe('employee master file', () => {
     expect((r.body as Buffer).subarray(0, 2).toString()).toBe('PK');
   });
 
+  it('filters employees with incomplete 201 files', async () => {
+    const r = (await api(app, tokens.groupHr).get('/employees?incomplete201=true&pageSize=5').expect(200)).body;
+    expect(r.total).toBeGreaterThan(0);
+    const c = (await api(app, tokens.groupHr).get(`/employees/${r.items[0].id}/documents/completeness`).expect(200)).body;
+    expect(c.missing.length + c.expired.length).toBeGreaterThan(0);
+  });
+
   it('returns the org chart and manpower complement', async () => {
     const chart = (await api(app, tokens.groupHr).get(`/employees/org-chart?companyId=${companyId('ATECH')}`).expect(200)).body;
     expect(chart.nodes.length).toBeGreaterThan(5);
@@ -269,8 +276,9 @@ describe('employee master file', () => {
         .post(`/employees/${newId}/change-requests`)
         .send({ changeType: 'EMPLOYMENT', movementType: 'STATUS_CHANGE', employment: { status: 'ON_LEAVE' }, reason: 'Second request' })
         .expect(409);
-      const list = (await api(app, tokens.hrManager).get('/change-requests?status=PENDING').expect(200)).body.items;
-      expect(list.find((x: { id: string }) => x.id === cr.body.id).canDecide).toBe(true);
+      const res = (await api(app, tokens.hrManager).get('/change-requests?status=PENDING').expect(200)).body;
+      expect(res.items.find((x: { id: string }) => x.id === cr.body.id).canDecide).toBe(true);
+      expect(Object.values(res.labels).length).toBeGreaterThan(0);
       await api(app, tokens.hrManager).post(`/change-requests/${cr.body.id}/approve`).send({ remarks: 'OK' }).expect(200);
       const d = (await api(app, tokens.hrOfficer).get(`/employees/${newId}`)).body;
       expect(d.employment.classification).toBe('REGULAR');

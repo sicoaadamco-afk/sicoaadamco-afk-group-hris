@@ -48,6 +48,15 @@ export interface EmploymentFields {
   separationDate?: string | null;
 }
 
+/** Active employees missing a current (non-expired) required 201 document. */
+export const MISSING_201 = sql`exists (
+  select 1 from document_types dt
+  where dt.required_for_201 and dt.is_active
+    and not exists (
+      select 1 from employee_documents d
+      where d.employee_id = ${employees.id} and d.document_type_id = dt.id and d.superseded_at is null
+        and (d.expires_at is null or d.expires_at >= current_date)))`;
+
 const supervisorPersonal = alias(employeePersonal, 'supervisor_personal');
 
 export function fullName(p: { firstName: string; middleName?: string | null; lastName: string; suffix?: string | null } | null | undefined) {
@@ -95,6 +104,7 @@ export class EmployeesService {
     if (q.locationId) conds.push(eq(employees.locationId, q.locationId));
     if (q.status) conds.push(inArray(employees.status, q.status.split(',')));
     if (q.classification) conds.push(inArray(employees.classification, q.classification.split(',')));
+    if (q.incomplete201 === 'true') conds.push(MISSING_201);
     if (q.includeArchived !== 'true') conds.push(isNull(employees.archivedAt));
     return and(...conds);
   }

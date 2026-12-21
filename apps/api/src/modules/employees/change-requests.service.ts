@@ -3,7 +3,7 @@ import { and, count, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { DB } from '../../db/db.module';
 import type { Db } from '../../db/client';
-import { changeRequests, companies, employeeGovIds, employeePersonal, employees, employmentRecords, users } from '../../db/schema';
+import { changeRequests, companies, departments, employeeGovIds, employeePersonal, employees, employmentRecords, locations, positions, salaryGrades, users } from '../../db/schema';
 import { AccessService } from '../../common/access.service';
 import { AuditService } from '../../common/audit.service';
 import { RulesService } from '../../common/rules.service';
@@ -208,7 +208,31 @@ export class ChangeRequestsService {
         r.cr.status === 'PENDING' && canApproveIds.has(r.cr.employeeId) && r.cr.requestedById !== user.id && r.cr.employeeId !== user.employeeId,
       canCancel: r.cr.status === 'PENDING' && r.cr.requestedById === user.id,
     }));
-    return { items, total, page, pageSize };
+    return { items, total, page, pageSize, labels: await this.labels(items.flatMap((i) => [i.before, i.after])) };
+  }
+
+  /** Names for the ids inside before/after payloads, so reviewers see words, not UUIDs. */
+  private async labels(payloads: Record<string, unknown>[]) {
+    const ids: Record<string, Set<string>> = { companyId: new Set(), departmentId: new Set(), positionId: new Set(), locationId: new Set(), supervisorId: new Set(), salaryGradeId: new Set() };
+    for (const p of payloads) for (const k of Object.keys(ids)) if (typeof p[k] === 'string') ids[k].add(p[k] as string);
+    const out: Record<string, string> = {};
+    const q = async <T extends { id: string; name: string }>(set: Set<string>, run: (list: string[]) => Promise<T[]>) => {
+      if (set.size) (await run([...set])).forEach((r) => (out[r.id] = r.name));
+    };
+    await Promise.all([
+      q(ids.companyId, (l) => this.db.select({ id: companies.id, name: companies.name }).from(companies).where(inArray(companies.id, l))),
+      q(ids.departmentId, (l) => this.db.select({ id: departments.id, name: departments.name }).from(departments).where(inArray(departments.id, l))),
+      q(ids.positionId, (l) => this.db.select({ id: positions.id, name: positions.title }).from(positions).where(inArray(positions.id, l))),
+      q(ids.locationId, (l) => this.db.select({ id: locations.id, name: locations.name }).from(locations).where(inArray(locations.id, l))),
+      q(ids.salaryGradeId, (l) => this.db.select({ id: salaryGrades.id, name: salaryGrades.code }).from(salaryGrades).where(inArray(salaryGrades.id, l))),
+      q(ids.supervisorId, (l) =>
+        this.db
+          .select({ id: employeePersonal.employeeId, name: sql<string>`${employeePersonal.lastName} || ', ' || ${employeePersonal.firstName}` })
+          .from(employeePersonal)
+          .where(inArray(employeePersonal.employeeId, l)),
+      ),
+    ]);
+    return out;
   }
 
   /** Counts pending requests this user could approve (for the dashboard). */
