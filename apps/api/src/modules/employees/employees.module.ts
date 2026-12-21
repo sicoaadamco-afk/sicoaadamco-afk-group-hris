@@ -8,6 +8,6 @@ import { StorageService } from './storage.service';
 @Module({
   controllers: [EmployeesController, DocumentsController, ChangeRequestsController, MeController],
   providers: [EmployeesService, ChangeRequestsService, DocumentsService, StorageService],
-  exports: [EmployeesService, ChangeRequestsService],
+  exports: [EmployeesService, ChangeRequestsService, StorageService, DocumentsService],
 })
 export class EmployeesModule {}

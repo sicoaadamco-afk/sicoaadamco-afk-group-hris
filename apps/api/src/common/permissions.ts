@@ -23,6 +23,14 @@ export const PERMISSIONS = {
   'settings.manage': ['settings', 'Manage lookups, document types and salary grades'],
   'report.export': ['reports', 'Export reports to Excel'],
   'self.view': ['self-service', 'View own profile and documents'],
+  'recruitment.read': ['recruitment', 'View requisitions, vacancies, applicants and interviews'],
+  'recruitment.manage': ['recruitment', 'Manage vacancies, applicants, interviews and job offers'],
+  'requisition.create': ['recruitment', 'Submit manpower requests'],
+  'onboarding.manage': ['onboarding', 'Manage onboarding templates and checklists'],
+  'onboarding.task': ['onboarding', 'Complete onboarding tasks assigned to your group'],
+  'asset.read': ['assets', 'View company property and accountabilities'],
+  'asset.manage': ['assets', 'Issue, return and register company property'],
+  'workflow.manage': ['approvals', 'Configure approval workflows and reassign any pending approval'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type PermissionCode = keyof typeof PERMISSIONS;

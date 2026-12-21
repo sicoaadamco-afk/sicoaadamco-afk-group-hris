@@ -58,7 +58,8 @@ describe('authentication', () => {
     expect(locked.body.message).toMatch(/locked/i);
     // An administrator can unlock the account.
     const users = (await api(app, tokens.admin).get('/users?q=management').expect(200)).body.items;
-    await api(app, tokens.admin).post(`/users/${users[0].id}/unlock`).expect(200);
+    const target = users.find((u: { email: string }) => u.email === email);
+    await api(app, tokens.admin).post(`/users/${target.id}/unlock`).expect(200);
     await login(app, email);
   });
 

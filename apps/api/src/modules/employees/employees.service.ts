@@ -426,10 +426,21 @@ export class EmployeesService {
     return out;
   }
 
+  /** Listeners run inside the hiring transaction (e.g. onboarding checklist, compensation). */
+  private created: ((tx: Tx, employeeId: string, actor: Actor) => Promise<void>)[] = [];
+  onCreated(fn: (tx: Tx, employeeId: string, actor: Actor) => Promise<void>) {
+    this.created.push(fn);
+  }
+
   async create(dto: CreateEmployeeDto, actor: Actor) {
+    await this.access.assertCompany(actor.user, 'employee.create', dto.employment.companyId);
+    return this.db.transaction((tx) => this.createInTx(tx, dto, actor));
+  }
+
+  /** Creates the employee inside the caller's transaction (used by hiring from recruitment). */
+  async createInTx(tx: Tx, dto: CreateEmployeeDto, actor: Actor) {
     const f = dto.employment;
-    await this.access.assertCompany(actor.user, 'employee.create', f.companyId);
-    return this.db.transaction(async (tx) => {
+    {
       await this.validateEmployment(tx, f);
       const employeeNo = await this.nextEmployeeNo(tx, f.companyId, Number(f.dateHired.slice(0, 4)));
       const [e] = await tx
@@ -476,8 +487,9 @@ export class EmployeesService {
         },
         tx,
       );
+      for (const fn of this.created) await fn(tx, e.id, actor);
       return { id: e.id, employeeNo };
-    });
+    }
   }
 
   async updatePersonal(id: string, dto: UpdatePersonalDto, actor: Actor) {

@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ALL_PERMISSIONS, PERMISSIONS, type PermissionCode } from '../common/permissions';
 import { createDb } from './client';
-import * as s from './schema';
+import * as s from './tables';
 
 // ───────────── deterministic random ─────────────
 let seedState = 20261221;
@@ -35,6 +35,7 @@ const addMonths = (d: Date, n: number) => {
 const TODAY = new Date(`${iso(new Date())}T00:00:00Z`);
 
 // ───────────── roles ─────────────
+const P3_HR: PermissionCode[] = ['recruitment.read', 'recruitment.manage', 'requisition.create', 'onboarding.manage', 'onboarding.task', 'asset.read', 'asset.manage'];
 const HR_CORE: PermissionCode[] = ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.personal.read'];
 const ROLES: { code: string; name: string; description: string; permissions: PermissionCode[] }[] = [
   { code: 'SUPER_ADMIN', name: 'Super Administrator', description: 'System administration (IT). Every permission.', permissions: ALL_PERMISSIONS },
@@ -45,7 +46,8 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
     permissions: [
       ...HR_CORE, 'org.manage', 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
       'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve',
-      'user.read', 'audit.read', 'settings.manage', 'report.export',
+      'user.read', 'audit.read', 'settings.manage', 'report.export', 'workflow.manage',
+      ...P3_HR,
     ],
   },
   {
@@ -55,16 +57,17 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
     permissions: [
       ...HR_CORE, 'position.manage', 'employee.create', 'employee.update', 'employee.archive', 'employee.govid.read',
       'document.read', 'document.upload', 'document.sensitive.read', 'changerequest.create', 'changerequest.approve', 'audit.read', 'report.export',
+      ...P3_HR,
     ],
   },
   {
     code: 'HR_OFFICER',
     name: 'HR Officer',
     description: 'Maintains employee records and files change requests (maker).',
-    permissions: [...HR_CORE, 'employee.create', 'employee.update', 'employee.govid.read', 'document.read', 'document.upload', 'changerequest.create', 'report.export'],
+    permissions: [...HR_CORE, 'employee.create', 'employee.update', 'employee.govid.read', 'document.read', 'document.upload', 'changerequest.create', 'report.export', 'recruitment.read', 'recruitment.manage', 'onboarding.manage', 'onboarding.task', 'asset.read'],
   },
-  { code: 'RECRUITMENT_OFFICER', name: 'Recruitment Officer', description: 'Recruitment and onboarding (Phase 3 modules).', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
-  { code: 'PAYROLL_OFFICER', name: 'Payroll Officer', description: 'Payroll processing (Phase 5 modules).', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.govid.read', 'report.export'] },
+  { code: 'RECRUITMENT_OFFICER', name: 'Recruitment Officer', description: 'Recruitment, offers, hiring and onboarding.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.create', 'recruitment.read', 'recruitment.manage', 'onboarding.manage', 'onboarding.task'] },
+  { code: 'PAYROLL_OFFICER', name: 'Payroll Officer', description: 'Payroll processing.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'employee.govid.read', 'report.export', 'onboarding.task'] },
   { code: 'TIMEKEEPING_OFFICER', name: 'Timekeeping Officer', description: 'Attendance (Phase 4 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read'] },
   { code: 'TRAINING_OFFICER', name: 'Training and Development Officer', description: 'Training records (Phase 6 modules).', permissions: ['dashboard.view', 'org.read', 'employee.read', 'document.read', 'document.upload'] },
   {
@@ -73,10 +76,13 @@ const ROLES: { code: string; name: string; description: string; permissions: Per
     description: 'Disciplinary and grievance records.',
     permissions: ['dashboard.view', 'org.read', 'employee.read', 'employee.personal.read', 'document.read', 'document.upload', 'document.sensitive.read'],
   },
-  { code: 'DEPARTMENT_HEAD', name: 'Department Head', description: 'Views their department.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
-  { code: 'DEPARTMENT_SUPERVISOR', name: 'Department Supervisor', description: 'Views their team.', permissions: ['org.read', 'employee.read'] },
+  { code: 'DEPARTMENT_HEAD', name: 'Department Head', description: 'Views their department, requests manpower, approves team transactions.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read', 'requisition.create', 'recruitment.read', 'onboarding.task'] },
+  { code: 'DEPARTMENT_SUPERVISOR', name: 'Department Supervisor', description: 'Views their team and approves team transactions.', permissions: ['org.read', 'employee.read', 'onboarding.task'] },
+  { code: 'IT_SUPPORT', name: 'IT Support', description: 'Creates accounts and issues equipment during onboarding; clears IT items at separation.', permissions: ['org.read', 'employee.read', 'onboarding.task', 'asset.read', 'asset.manage'] },
+  { code: 'ADMIN_SERVICES', name: 'Administration / General Services', description: 'Issues IDs, uniforms and company property; clears property at separation.', permissions: ['org.read', 'employee.read', 'onboarding.task', 'asset.read', 'asset.manage'] },
   { code: 'FINANCE_PERSONNEL', name: 'Finance Personnel', description: 'Finance-side access to employee lists and exports.', permissions: ['dashboard.view', 'org.read', 'employee.read', 'report.export'] },
   { code: 'EMPLOYEE', name: 'Employee', description: 'Self-service access to own records.', permissions: ['self.view'] },
+  { code: 'MANAGEMENT_APPROVER', name: 'Authorized Management', description: 'Final approver for manpower requests, job offers, salary adjustments and transfers.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
   { code: 'MANAGEMENT_VIEWER', name: 'Management Viewer', description: 'Read-only workforce information.', permissions: ['dashboard.view', 'org.read', 'position.read', 'employee.read'] },
 ];
 
@@ -285,12 +291,17 @@ async function main() {
 
   await db.transaction(async (tx) => {
     // Permissions, roles, lookups, document types, salary grades
-    await tx.insert(s.permissions).values(Object.entries(PERMISSIONS).map(([code, [module, description]]) => ({ code, module, description })));
+    await tx.insert(s.permissions).values(Object.entries(PERMISSIONS).map(([code, [module, description]]) => ({ code, module, description }))).onConflictDoNothing();
     const roleIds: Record<string, string> = {};
     for (const r of ROLES) {
-      const [row] = await tx.insert(s.roles).values({ code: r.code, name: r.name, description: r.description, isSystem: true }).returning();
+      // Migrations may already have created some roles; upsert by code.
+      const [row] = await tx
+        .insert(s.roles)
+        .values({ code: r.code, name: r.name, description: r.description, isSystem: true })
+        .onConflictDoUpdate({ target: s.roles.code, set: { name: r.name, description: r.description } })
+        .returning();
       roleIds[r.code] = row.id;
-      await tx.insert(s.rolePermissions).values(r.permissions.map((p) => ({ roleId: row.id, permissionCode: p })));
+      await tx.insert(s.rolePermissions).values(r.permissions.map((p) => ({ roleId: row.id, permissionCode: p }))).onConflictDoNothing();
     }
     await tx.insert(s.lookupValues).values(LOOKUPS.map((l, i) => ({ ...l, sortOrder: i, meta: l.meta ?? null })));
     const docTypes = await tx
@@ -568,6 +579,101 @@ async function main() {
       });
     }
 
+
+    // ── Additional sample users for later-phase roles ──
+    const accMgr = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'ACCOUNTING' && e.level === 'M')!;
+    const accStaff = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'ACCOUNTING' && e.level === 'R')!;
+    const hrStaff2 = emps.filter((e) => e.companyCode === 'ADM' && e.deptCode === 'HR' && e.level === 'R')[1] ?? hrOfficer;
+    const gsdMgr = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'GSD' && e.level === 'M')!;
+    const itStaff = emps.find((e) => e.companyCode === 'ADM' && e.deptCode === 'MIS' && e.level === 'R')!;
+    await mkUser('recruitment@sample.adamco.test', `${hrStaff2.first} ${hrStaff2.last}`, hrStaff2.id, [{ role: 'RECRUITMENT_OFFICER', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('payroll@sample.adamco.test', `${accStaff.first} ${accStaff.last}`, accStaff.id, [{ role: 'PAYROLL_OFFICER', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('finance@sample.adamco.test', `${accMgr.first} ${accMgr.last}`, accMgr.id, [{ role: 'FINANCE_PERSONNEL', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('it.support@sample.adamco.test', `${itStaff.first} ${itStaff.last}`, itStaff.id, [{ role: 'IT_SUPPORT', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('admin.services@sample.adamco.test', `${gsdMgr.first} ${gsdMgr.last}`, gsdMgr.id, [{ role: 'ADMIN_SERVICES', scope: 'GROUP' }, { role: 'EMPLOYEE', scope: 'SELF' }]);
+    await mkUser('approver@sample.adamco.test', 'Authorized Management', null, [{ role: 'MANAGEMENT_APPROVER', scope: 'GROUP' }]);
+
+    // ── Phase 3: recruitment, onboarding and company property ──
+    const dept = (co: string, code: string) => emps.find((e) => e.companyCode === co && e.deptCode === code)!;
+    const recruiterUser = officer;
+    const reqs = [
+      { co: 'ADM', d: 'SERVICE', title: 'Service Technician', type: 'REPLACEMENT', n: 2, status: 'FOR_APPROVAL' as const },
+      { co: 'ADM', d: 'MIS', title: 'Software Developer', type: 'NEW_POSITION', n: 1, status: 'APPROVED' as const },
+      { co: 'FIN', d: 'CREDIT', title: 'Credit Investigator', type: 'REPLACEMENT', n: 1, status: 'APPROVED' as const },
+      { co: 'ADM', d: 'TRAILER', title: 'Welder', type: 'ADDITIONAL', n: 3, status: 'APPROVED' as const },
+      { co: 'ALSI', d: 'FARM', title: 'Farm Technician', type: 'SEASONAL', n: 3, status: 'FOR_APPROVAL' as const },
+    ];
+    const SOURCES = ['Referral', 'JobStreet', 'Walk-in', 'Facebook', 'Indeed', 'Job fair'];
+    const STAGES = ['APPLIED', 'INITIAL_SCREENING', 'FOR_INTERVIEW', 'FOR_ASSESSMENT', 'FOR_FINAL_INTERVIEW', 'REJECTED'] as const;
+    let rn = 0;
+    for (const r of reqs) {
+      rn++;
+      const d0 = dept(r.co, r.d);
+      const [req] = await tx
+        .insert(s.jobRequisitions)
+        .values({ referenceNo: `MR-SAMPLE-${rn}`, companyId: d0.companyId, departmentId: d0.departmentId, title: r.title, requestType: r.type, headcount: r.n, classification: r.type === 'SEASONAL' ? 'SEASONAL' : 'PROBATIONARY', justification: `${r.type === 'REPLACEMENT' ? 'Replacement for resigned staff' : 'Additional manpower for expected volume'} (sample)`, status: r.status, requestedById: recruiterUser.id, approvedAt: r.status === 'APPROVED' ? addDays(TODAY, -int(10, 40)) : null })
+        .returning();
+      if (r.status === 'FOR_APPROVAL') {
+        await tx.insert(s.approvalRequests).values({
+          referenceNo: `MR-SAMPLE-A${rn}`, transactionType: 'MANPOWER_REQUEST', entityId: req.id, title: `${r.n} × ${r.title}`, companyId: d0.companyId, departmentId: d0.departmentId, requestedById: recruiterUser.id, currentStep: 1,
+          steps: [
+            { name: 'Department head', approver: { type: 'DEPARTMENT_HEAD' }, decision: 'APPROVED', decidedAt: new Date().toISOString() },
+            { name: 'HR', approver: { type: 'ROLE', roleCode: 'HR_MANAGER,GROUP_HR_ADMIN' } },
+            { name: 'Authorized management', approver: { type: 'ROLE', roleCode: 'MANAGEMENT_APPROVER' } },
+          ],
+          summary: { link: '/recruitment?tab=requisitions' },
+        });
+        continue;
+      }
+      const posted = addDays(TODAY, -int(5, 60));
+      const [vac] = await tx.insert(s.vacancies).values({ requisitionId: req.id, companyId: d0.companyId, departmentId: d0.departmentId, title: r.title, openings: r.n, classification: 'PROBATIONARY', postedAt: iso(posted), description: `${r.title} (sample vacancy)` }).returning();
+      for (let k = 0; k < int(4, 9); k++) {
+        const female = rand() < 0.5;
+        const [ap] = await tx.insert(s.applicants).values({ firstName: pick(female ? FIRST_F : FIRST_M), lastName: pick(LAST), email: `applicant${rn}${k}@sample.adamco.test`, mobile: `09${int(15, 99)}${digits(7)}`, source: pick(SOURCES), createdById: recruiterUser.id }).returning();
+        const st = pick(STAGES);
+        const applied = addDays(posted, int(0, 10));
+        const [app] = await tx.insert(s.applications).values({ applicantId: ap.id, vacancyId: vac.id, companyId: d0.companyId, status: st, appliedAt: iso(applied), rejectionReason: st === 'REJECTED' ? 'Did not meet minimum qualifications' : null, backgroundCheck: st === 'FOR_FINAL_INTERVIEW' ? { references: 'VERIFIED', nbi: 'PENDING' } : {} }).returning();
+        await tx.insert(s.applicationEvents).values({ applicationId: app.id, toStatus: 'APPLIED', actorId: recruiterUser.id });
+        if (st !== 'APPLIED' && st !== 'REJECTED') await tx.insert(s.applicationEvents).values({ applicationId: app.id, fromStatus: 'APPLIED', toStatus: st, actorId: recruiterUser.id });
+        if (['FOR_INTERVIEW', 'FOR_ASSESSMENT', 'FOR_FINAL_INTERVIEW'].includes(st)) {
+          await tx.insert(s.interviews).values({ applicationId: app.id, kind: st === 'FOR_FINAL_INTERVIEW' ? 'FINAL' : st === 'FOR_ASSESSMENT' ? 'ASSESSMENT' : 'INITIAL', scheduledAt: new Date(Date.now() + int(1, 6) * 86_400_000 + 9 * 3_600_000), location: 'Head Office, HR room', interviewerIds: [hrManager.id] });
+        }
+      }
+    }
+    // Company property
+    const ADM_ID = admId;
+    const assetRows = [
+      ...Array.from({ length: 12 }, (_, i) => ({ companyId: ADM_ID, assetTag: `LT-${String(200 + i).padStart(4, '0')}`, category: 'LAPTOP', description: 'Laptop, 14-inch business notebook', serialNo: `SN${digits(8)}` })),
+      ...Array.from({ length: 8 }, (_, i) => ({ companyId: ADM_ID, assetTag: `MP-${String(80 + i).padStart(4, '0')}`, category: 'PHONE', description: 'Company mobile phone', serialNo: `IMEI${digits(10)}` })),
+      ...Array.from({ length: 6 }, (_, i) => ({ companyId: ADM_ID, assetTag: `TL-${String(450 + i).padStart(4, '0')}`, category: 'PPE', description: 'Welding helmet and gloves set', serialNo: null })),
+    ];
+    const createdAssets = await tx.insert(s.assets).values(assetRows).returning();
+    const holders = emps.filter((e) => e.companyCode === 'ADM' && e.level !== 'R').concat(emps.filter((e) => e.deptCode === 'TRAILER' && e.level === 'R'));
+    for (const [i, a] of createdAssets.entries()) {
+      if (i % 3 === 2) continue;
+      const h = a.category === 'PPE' ? emps.filter((e) => e.deptCode === 'TRAILER')[i % 6] : holders[i % holders.length];
+      if (!h) continue;
+      await tx.insert(s.assetAssignments).values({ assetId: a.id, employeeId: h.id, issuedAt: iso(addDays(TODAY, -int(20, 700))), issuedById: officer.id, acknowledged: rand() < 0.7 });
+      await tx.update(s.assets).set({ status: 'ISSUED' }).where(eq(s.assets.id, a.id));
+    }
+    // Onboarding checklists for recent hires
+    const TASKS = [
+      ['Collect pre-employment requirements', 'HR', -3], ['Sign employment contract', 'HR', 0], ['Handbook and policy acknowledgment', 'HR', 1],
+      ['Create system and email accounts', 'IT', 0], ['Issue laptop or equipment', 'IT', 1], ['Issue company ID and uniform', 'ADMIN', 3],
+      ['Department orientation', 'HIRING_DEPT', 1], ['Job-specific training plan', 'HIRING_DEPT', 14], ['Enroll in payroll and statutory contributions', 'PAYROLL', 7],
+    ] as const;
+    const recentHires = await tx.select({ id: s.employees.id, hired: s.employees.dateHired }).from(s.employees).where(sql`${s.employees.dateHired} > current_date - 60`);
+    for (const h of recentHires) {
+      const [c] = await tx.insert(s.onboardingChecklists).values({ employeeId: h.id, startDate: h.hired, coordinatorUserId: officer.id }).returning();
+      const age = Math.round((Date.now() - Date.parse(h.hired)) / 86_400_000);
+      await tx.insert(s.onboardingTasks).values(
+        TASKS.map(([title, ownerGroup, due], i) => {
+          const dueDate = iso(addDays(new Date(`${h.hired}T00:00:00Z`), due));
+          const done = age > due + 2 && rand() < 0.8;
+          return { checklistId: c.id, title, ownerGroup, dueDate, sortOrder: i, status: done ? ('DONE' as const) : ('PENDING' as const), completedById: done ? officer.id : null, completedAt: done ? new Date() : null };
+        }),
+      );
+    }
     await tx.insert(s.auditLogs).values({ userId: itAdmin.id, userEmail: 'seed', action: 'system.seed', entity: 'system', remarks: `Sample data: ${emps.length} employees, ${docN} documents` });
     console.log(`Seeded ${emps.length} sample employees, ${docN} documents, ${ROLES.length} roles.`);
     void hrManager;

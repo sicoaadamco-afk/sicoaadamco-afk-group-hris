@@ -15,6 +15,34 @@
       "when": 1797842674537,
       "tag": "0001_audit_and_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797847086003,
+      "tag": "0002_workflow_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797847086576,
+      "tag": "0003_workflow_reference_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797847444711,
+      "tag": "0004_recruitment_onboarding_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797847445431,
+      "tag": "0005_recruitment_reference_data",
+      "breakpoints": true
     }
   ]
 }

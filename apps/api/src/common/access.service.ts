@@ -89,6 +89,33 @@ export class AccessService {
     return [...ids];
   }
 
+  /**
+   * Condition for organization-level records (requisitions, vacancies, payroll runs, …)
+   * that carry a company and optionally a department. TEAM and SELF grants do not reach them.
+   */
+  orgCondition(user: AuthUser, perm: PermissionCode, companyCol: Parameters<typeof eq>[0], departmentCol?: Parameters<typeof eq>[0]): SQL | undefined {
+    const grants = this.grantsFor(user, perm);
+    if (grants.some((g) => g.scope === 'GROUP')) return undefined;
+    const parts: SQL[] = [];
+    for (const g of grants) {
+      if (g.scope === 'COMPANY' && g.companyId) parts.push(eq(companyCol, g.companyId));
+      else if (g.scope === 'DEPARTMENT' && g.departmentId && departmentCol) parts.push(eq(departmentCol, g.departmentId));
+    }
+    if (!parts.length) return sql`false`;
+    return parts.length === 1 ? parts[0] : or(...parts);
+  }
+
+  /** Whether the user holds `perm` over this company/department. */
+  coversOrg(user: AuthUser, perm: PermissionCode, companyId: string, departmentId?: string | null): boolean {
+    return this.grantsFor(user, perm).some(
+      (g) => g.scope === 'GROUP' || (g.scope === 'COMPANY' && g.companyId === companyId) || (g.scope === 'DEPARTMENT' && !!departmentId && g.departmentId === departmentId),
+    );
+  }
+
+  assertOrg(user: AuthUser, perm: PermissionCode, companyId: string, departmentId?: string | null) {
+    if (!this.coversOrg(user, perm, companyId, departmentId)) throw new ForbiddenException('This company or department is outside your access scope');
+  }
+
   async canAccessEmployee(user: AuthUser, perm: PermissionCode, employeeId: string): Promise<boolean> {
     const cond = this.employeeCondition(user, perm);
     const [row] = await this.db

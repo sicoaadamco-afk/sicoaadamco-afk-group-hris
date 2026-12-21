@@ -16,6 +16,8 @@ import { EmployeesModule } from './modules/employees/employees.module';
 import { OrgModule } from './modules/org/org.module';
 import { PositionsModule } from './modules/positions/positions.module';
 import { SecurityModule } from './modules/security/security.module';
+import { WorkflowModule } from './modules/workflow/workflow.module';
+import { RecruitmentModule } from './modules/recruitment/recruitment.module';
 
 @Controller('health')
 class HealthController {
@@ -35,12 +37,14 @@ class HealthController {
     CommonModule,
     JwtModule.register({ global: true, secret: env().jwtSecret, signOptions: { issuer: 'group-hris', algorithm: 'HS256' }, verifyOptions: { issuer: 'group-hris', algorithms: ['HS256'] } }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: Number(process.env.RATE_LIMIT_PER_MINUTE ?? 300) }]),
+    WorkflowModule,
     AuthModule,
     OrgModule,
     PositionsModule,
     EmployeesModule,
     DashboardModule,
     SecurityModule,
+    RecruitmentModule,
   ],
   controllers: [HealthController],
   providers: [
