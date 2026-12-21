@@ -19,6 +19,7 @@ import { SecurityModule } from './modules/security/security.module';
 import { WorkflowModule } from './modules/workflow/workflow.module';
 import { RecruitmentModule } from './modules/recruitment/recruitment.module';
 import { TimeModule } from './modules/time/time.module';
+import { PayrollModule } from './modules/payroll/payroll.module';
 
 @Controller('health')
 class HealthController {
@@ -47,6 +48,7 @@ class HealthController {
     SecurityModule,
     RecruitmentModule,
     TimeModule,
+    PayrollModule,
   ],
   controllers: [HealthController],
   providers: [

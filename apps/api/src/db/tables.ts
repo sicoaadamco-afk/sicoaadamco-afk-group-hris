@@ -3,3 +3,4 @@ export * from './schema';
 export * from './schema-workflow';
 export * from './schema-recruitment';
 export * from './schema-time';
+export * from './schema-payroll';

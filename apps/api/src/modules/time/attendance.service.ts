@@ -131,7 +131,7 @@ export class AttendanceService implements OnModuleInit {
       .innerJoin(workSchedules, eq(workSchedules.id, scheduleAssignments.scheduleId))
       .where(and(inArray(scheduleAssignments.employeeId, employeeIds), lte(scheduleAssignments.effectiveFrom, to), or(isNull(scheduleAssignments.effectiveTo), gte(scheduleAssignments.effectiveTo, from))));
     const hols = await tx.select().from(holidays).where(and(gte(holidays.date, from), lte(holidays.date, to)));
-    const emps = await tx.select({ id: employees.id, companyId: employees.companyId, locationId: employees.locationId }).from(employees).where(inArray(employees.id, employeeIds));
+    const emps = await tx.select({ id: employees.id, companyId: employees.companyId, locationId: employees.locationId, dateHired: employees.dateHired, separationDate: employees.separationDate }).from(employees).where(inArray(employees.id, employeeIds));
     return {
       schedule: (employeeId: string, date: string): ScheduleRule | null => {
         const a = assigns.filter((x) => x.a.employeeId === employeeId && x.a.effectiveFrom <= date && (!x.a.effectiveTo || x.a.effectiveTo >= date)).sort((p, q) => (p.a.effectiveFrom < q.a.effectiveFrom ? 1 : -1))[0];
@@ -141,6 +141,10 @@ export class AttendanceService implements OnModuleInit {
         const e = emps.find((x) => x.id === employeeId);
         const h = hols.filter((x) => x.date === date && (!x.companyId || x.companyId === e?.companyId) && (!x.locationId || x.locationId === e?.locationId));
         return h.find((x) => x.kind === 'REGULAR')?.kind ?? h[0]?.kind ?? null;
+      },
+      employed: (employeeId: string, date: string) => {
+        const e = emps.find((x) => x.id === employeeId);
+        return !!e && e.dateHired <= date && (!e.separationDate || e.separationDate >= date);
       },
       holidayMap: (employeeId: string) => {
         const e = emps.find((x) => x.id === employeeId);
@@ -164,7 +168,7 @@ export class AttendanceService implements OnModuleInit {
     let n = 0;
     for (const e of employeeIds) {
       for (const d of dates) {
-        if (lockedSet.has(`${e}|${d}`)) continue;
+        if (lockedSet.has(`${e}|${d}`) || !rules.employed(e, d)) continue;
         const lv = leaves.find((l) => l.employeeId === e && l.startDate <= d && l.endDate >= d);
         const schedule = rules.schedule(e, d);
         const r = computeDay({

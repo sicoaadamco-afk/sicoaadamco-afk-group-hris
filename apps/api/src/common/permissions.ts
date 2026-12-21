@@ -35,6 +35,13 @@ export const PERMISSIONS = {
   'attendance.manage': ['timekeeping', 'Import logs, assign schedules, recompute and validate attendance'],
   'leave.read': ['leave', 'View leave applications and balances within scope'],
   'leave.manage': ['leave', 'Configure leave types, adjust credits and file leave for others'],
+  'payroll.read': ['payroll', 'View payroll runs, payslips, registers and remittance reports'],
+  'payroll.manage': ['payroll', 'Prepare, compute and release payroll; one-time adjustments; bank files'],
+  'payroll.settings': ['payroll', 'Maintain statutory tables and pay components'],
+  'compensation.read': ['payroll', 'View pay rates and salary history'],
+  'compensation.manage': ['payroll', 'Record pay rates for new hires and corrections'],
+  'loan.manage': ['payroll', 'Record government loans and manage employee loans'],
+  'benefit.manage': ['benefits', 'Manage benefit plans and enrollments'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type PermissionCode = keyof typeof PERMISSIONS;
